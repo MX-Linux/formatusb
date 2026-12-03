@@ -1,21 +1,27 @@
 #!/bin/bash
-set -eu
+set -eu -o pipefail
 
-# Open the bundled helper as the desktop user. Root may not see the FUSE mount.
 helper_dir=$(dirname -- "$0")
 elevate=()
 if (( EUID != 0 )); then
     elevate=(/usr/bin/pkexec)
 fi
+# The bundled helper lies in the desktop user's FUSE mount of the AppImage.
+# That mount does not let root read it, not even through a descriptor the
+# user opened (a "< file" redirect gives root "cat: -: Permission denied").
+# So the user reads the helper here and root gets it through a pipe.
+# pipefail keeps the exit status of the privileged part (or of cat if
+# reading fails).
 # The privileged shell expands these variables after pkexec has authenticated.
 # shellcheck disable=SC2016
-exec "${elevate[@]}" /bin/sh -eu -c '
+cat -- "$helper_dir/formatusb_lib" | "${elevate[@]}" /bin/sh -eu -c '
     work=$(mktemp -d /run/formatusb-helper.XXXXXXXX)
     cleanup() { rm -rf -- "$work"; }
     trap cleanup EXIT
     trap "exit 1" HUP INT TERM
     cd "$work"
+    # stdin is a pipe from the user, not the FUSE file (see above)
     cat > formatusb_lib
     echo "@FORMATTER_SHA256@  formatusb_lib" | sha256sum --check --quiet
     /bin/bash ./formatusb_lib "$@"
-' formatusb_lib "$@" < "$helper_dir/formatusb_lib"
+' formatusb_lib "$@"
